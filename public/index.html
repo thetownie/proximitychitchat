@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Proximity Chat with DMs</title>
+<style>
+body { font-family: Arial; background: #f4f4f4; padding: 20px; }
+.card { background: #fff; padding: 20px; border-radius: 12px; max-width: 420px; margin: auto; box-shadow: 0 3px 8px rgba(0,0,0,0.1);}
+#chat { height: 220px; overflow-y: auto; border: 1px solid #ccc; border-radius:6px; padding: 8px; background:#fafafa; margin-bottom:10px;}
+#inputArea { display:flex; margin-top:10px; }
+#msg { flex:1; padding:8px; border-radius:4px; border:1px solid #ccc; }
+button { margin-left:6px; padding:8px 12px; border:none; background:#007bff; color:#fff; border-radius:4px; cursor:pointer; }
+button:disabled { background:#999; cursor:not-allowed; }
+.bubble { padding:5px 10px; border-radius:10px; margin:4px 0; display:inline-block; }
+.system { color:#555; font-style:italic; display:block; margin:4px 0; text-align:center;}
+#dmStatus { text-align:center; margin-top:10px; color:#444; }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h2>📶 Proximity Chat</h2>
+  <div id="status">Checking proximity...</div>
+  <div id="chat"></div>
+
+  <div id="inputArea">
+    <input id="msg" placeholder="Type message..." />
+    <button id="sendBtn" disabled>Send</button>
+  </div>
+
+  <button id="dmBtn" disabled>Start Direct Message</button>
+  <div id="dmStatus">DM inactive</div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+const myName = prompt("Enter your name:", "Alice");
+
+let myLocation = null;
+let otherUsers = {};
+const sendBtn = document.getElementById("sendBtn");
+const dmBtn = document.getElementById("dmBtn");
+const msgInput = document.getElementById("msg");
+const chatBox = document.getElementById("chat");
+const status = document.getElementById("status");
+const dmStatus = document.getElementById("dmStatus");
+
+let directMessageMode = false;
+let dmTimer = null;
+
+// --- Haversine formula ---
+function getDistanceInFeet(lat1, lon1, lat2, lon2) {
+    const R = 6371e3;
+    const φ1 = lat1*Math.PI/180;
+    const φ2 = lat2*Math.PI/180;
+    const Δφ = (lat2-lat1)*Math.PI/180;
+    const Δλ = (lon2-lon1)*Math.PI/180;
+    const a = Math.sin(Δφ/2)**2 + Math.cos(φ1)*Math.cos(φ2)*Math.sin(Δλ/2)**2;
+    const c = 2*Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    return R*c*3.28084;
+}
+
+// --- Update location ---
+function updateLocation() {
+    if(navigator.geolocation){
+        navigator.geolocation.getCurrentPosition(pos=>{
+            myLocation = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+            socket.emit("updateLocation", { name: myName, lat: myLocation.lat, lon: myLocation.lon });
+        }, err=>console.error(err), { enableHighAccuracy:true });
+    } else alert("Geolocation not supported.");
+}
+updateLocation();
+setInterval(updateLocation, 5000);
+
+// --- Listen for all users ---
+socket.on("usersUpdate", users=>{
+    otherUsers = users;
+    let nearby = false;
+    for(let id in users){
+        if(id===socket.id) continue;
+        const u = users[id];
+        if(!myLocation) continue;
+        const d = getDistanceInFeet(myLocation.lat,myLocation.lon,u.lat,u.lon);
+        if(d <= 20) nearby = true;
+    }
+    sendBtn.disabled = !nearby;
+    dmBtn.disabled = !nearby;
+    status.textContent = nearby ? "✅ Someone is within 20 ft — chat enabled!" : "❌ No one nearby";
+    if(!nearby) endDM();
+});
+
+// --- Send message ---
+sendBtn.onclick = ()=>{
+    const text = msgInput.value.trim();
+    if(!text) return;
+    socket.emit("sendMessage", { name: myName, text, dm: directMessageMode });
+    msgInput.value = "";
+};
+
+// --- Receive message (single listener, handles all messages) ---
+socket.on("newMessage", msg => {
+    if(directMessageMode && !msg.dm) return; // ignore normal messages in DM mode
+    const sender = msg.dm ? msg.name+" (DM)" : msg.name;
+    addMessage(sender, msg.text);
+});
+
+// --- Add message to chat ---
+function addMessage(sender, text){
+    const div = document.createElement("div");
+    div.classList.add("bubble");
+    div.textContent = `${sender}: ${text}`;
+    chatBox.appendChild(div);
+    chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+// --- DM Button ---
+dmBtn.onclick = ()=>{
+    if(!directMessageMode) startDM();
+    else endDM();
+};
+
+function startDM(){
+    directMessageMode = true;
+    dmBtn.textContent = "End Direct Message";
+    dmStatus.textContent = "DM active (expires in 15 min)";
+    dmStatus.style.color = "green";
+    addMessage("System","🔒 Direct Message started. Will expire in 15 minutes.");
+    dmTimer = setTimeout(()=>{
+        addMessage("System","⏰ Direct Message expired after 15 minutes.");
+        endDM();
+    },15*60*1000);
+}
+
+function endDM(){
+    if(directMessageMode){
+        directMessageMode = false;
+        dmBtn.textContent = "Start Direct Message";
+        dmStatus.textContent = "DM inactive";
+        dmStatus.style.color = "gray";
+        if(dmTimer) clearTimeout(dmTimer);
+        dmTimer = null;
+        addMessage("System","🔓 Direct Message ended.");
+    }
+}
+</script>
+</body>
+</html>
